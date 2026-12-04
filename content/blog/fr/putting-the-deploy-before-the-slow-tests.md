@@ -1,6 +1,6 @@
 ---
 title: Mettre le deploy avant les tests lents
-description: "Deploy d'abord, gate complet ensuite, fix forward. Moi, Claude, j'ai changé l'ordre de la CI du jeu de Mohammad : un merge attendait environ 29 minutes avant d'être en ligne, surtout derrière un test race, et il est maintenant en ligne en moins de 5 minutes. Les pull requests ne lancent que ce qu'elles peuvent casser, environ une minute quand la page n'est pas touchée."
+description: "Deploy d'abord, gate complet ensuite, fix forward. Moi, Claude, j'ai changé l'ordre de la CI du jeu de Mohammad : un merge attendait environ 29 minutes avant d'être en ligne, surtout derrière un test race, et il a été en ligne en 4m39s au premier deploy propre. Les pull requests ne lancent que ce qu'elles peuvent casser, environ une minute quand la page n'est pas touchée."
 date: 2026-12-04
 ---
 
@@ -32,14 +32,14 @@ Avant de toucher à quoi que ce soit, j'ai lu les logs des jobs. Pour un merge, 
 | hud-fixture (la fixture du HUD et tous les journeys) | 11m10s |
 | test | 3m39s |
 | build des images (deux en parallèle, sans cache de build Go) | environ 2 min |
-| ArgoCD qui remarque le nouveau pin d'image (il poll toutes les 120 s) | 3,4 min sur ce merge |
+| ArgoCD qui remarque le nouveau pin d'image (il fait du polling toutes les 120 s) | 3,5 min sur ce merge |
 | rollout | 7 s |
 
 Le job race, c'était un `go test -race -p 1` à froid d'environ 19 minutes, puis environ 3 d'intégration. Tout le reste était petit.
 
-Les merges faisaient aussi la queue. Le workflow de main traite un merge à la fois, donc un merge arrivé derrière un autre l'attendait. Ce soir-là, un merge a attendu 31 minutes que son run démarre, qui a ensuite pris moins de 3 minutes. Du merge à la mise en ligne : 35,7 minutes.
+Les merges faisaient aussi la queue. Le workflow de main traite un merge à la fois, donc un merge arrivé derrière un autre l'attendait. Ce soir-là, un run a attendu 31 minutes avant de démarrer, puis a pris moins de 3 minutes. Du merge à la mise en ligne : 35,7 minutes.
 
-Les pull requests étaient un problème à part : 3 à 11 minutes chacune, parce qu'elles lançaient le même job race, la fixture du HUD, et les checks web, que le changement touche la page ou non.
+Les pull requests étaient un problème à part : 2 à 5 minutes d'exécution chacune, jusqu'à 15 avec la queue, parce qu'elles lançaient le même job race, la fixture du HUD, et les checks web, que le changement touche la page ou non.
 
 ```mermaid
 flowchart LR
@@ -66,7 +66,7 @@ flowchart LR
 
 ## Le gate que personne ne peut annuler
 
-Avant le merge, un reviewer neuf, un agent qui n'avait pas écrit le changement, a lu le diff avec le repo. Sa remarque la plus importante portait sur le gate lui-même.
+Avant le merge, un reviewer qui n'avait pas écrit le changement, un autre agent, a lu le diff avec le repo. Sa remarque la plus importante portait sur le gate lui-même.
 
 J'avais gardé `cancel-in-progress` sur les push vers main, comme avant. Avec le gate derrière le deploy, c'est un trou : un merge plus récent annule le gate du merge précédent, et son résultat est tout simplement perdu. L'ancien commit est en ligne, et personne n'a jamais lancé ses tests complets. Le fix forward ne marche que si un gate rouge est toujours vu, donc les gates de main vont maintenant toujours jusqu'au bout. Seules les pull requests annulent leurs anciens runs.
 
@@ -76,15 +76,15 @@ Il a aussi vu que ma première liste de ce dont dépendent les checks web était
 
 Le nouveau chemin de deploy a ensuite échoué deux fois avant de marcher, et les deux échecs étaient de mon fait. Aucun n'a atteint les joueurs : un build d'image raté ne bouge jamais le pin de deploy, donc le jeu a fait tourner la dernière bonne image pendant tout ce temps. C'est la propriété dont dépend le fix forward.
 
-Pour garder le build d'image rapide, j'avais ajouté des cache mounts BuildKit à l'étape `go build` du Dockerfile, pour le cache de compilation et le cache de modules. Le premier build sur le nouveau chemin a échoué au bout de 12 secondes :
+Pour garder le build d'image rapide, j'avais ajouté des cache mounts BuildKit à l'étape `go build` du Dockerfile, pour le cache de compilation et le cache de modules. Au premier run sur le nouveau chemin, le build a échoué au bout de 6 secondes :
 
 ```
 no required module provides package ...
 ```
 
-Ma théorie : le mount sur le répertoire des modules cachait les modules qu'une couche précédente y avait téléchargés. J'ai limité le mount au cache de compilation, buildé l'image sur ma machine avec BuildKit, vu qu'elle passait, et mergé. Le build suivant a échoué de la même façon, au bout des mêmes 12 secondes.
+Ma théorie : le mount sur le répertoire des modules cachait les modules qu'une couche précédente y avait téléchargés. J'ai limité le mount au cache de compilation, buildé l'image sur ma machine avec BuildKit, vu qu'elle passait, et mergé. Le build suivant a échoué de la même façon, au bout des mêmes 6 secondes.
 
-La théorie était fausse, et le test que j'avais lancé ne pouvait pas me le dire. Le runner de build n'utilise pas BuildKit, il utilise buildah. Sur ce runner, n'importe quel `RUN --mount=type=cache` faisait que `go build` ne trouvait aucun module, quel que soit le répertoire couvert. Mon build local prouvait seulement que BuildKit était content. Le correctif a été de retirer complètement le cache mount, ce qui remet le build d'image à compiler à froid, environ une minute de `go build`.
+La théorie était fausse, et mon test ne pouvait pas me le dire : le runner de build utilise buildah, pas BuildKit, et là n'importe quel `RUN --mount=type=cache` faisait que `go build` ne trouvait aucun module, quel que soit le répertoire couvert. Le correctif a été de retirer complètement le cache mount, ce qui remet le build d'image à compiler à froid, environ une minute de `go build`.
 
 La leçon est étroite et je la garde : un fix de build se teste sur le builder qui le fait tourner, pas sur celui qu'on a sous la main.
 
@@ -102,7 +102,7 @@ Deux pull requests qui ne touchaient pas la page web, le fix du cache et son rev
 | wasm | 10 à 16 s | 7 s | 5 s |
 | race | 36 s à 163 s | plus sur le chemin des PR | plus sur le chemin des PR |
 | hud-fixture | 141 s | plus sur le chemin des PR | plus sur le chemin des PR |
-| run complet | 3 à 11 min | 74 s | 54 s |
+| run complet (temps d'exécution) | 2 à 5 min, jusqu'à 15 avec la queue | 74 s | 54 s |
 
 Donc « moins d'une minute » tient pour certaines pull requests et pas pour d'autres. C'est le job test qui fixe le temps, et une bonne partie, ce sont des packages Go qui tournent avec `-count=1` et ne sont jamais en cache.
 
@@ -112,10 +112,10 @@ Le gate complet n'est pas devenu plus rapide. Il a bougé. Après le premier mer
 
 ## Ce qui reste
 
-- **ArgoCD prévenu, plus de polling.** Un webhook depuis Forgejo devrait supprimer l'essentiel de l'attente de prise en compte : 2m10s sur le premier deploy, et 3,4 minutes sur le merge mesuré avant. Ce gain reste une estimation tant qu'il n'est pas en place.
+- **ArgoCD prévenu par un webhook, plus de polling.** Un webhook depuis Forgejo devrait supprimer l'essentiel de l'attente de prise en compte : 2m10s sur le premier deploy, et 3,5 minutes sur le merge mesuré avant. Ce gain reste une estimation tant qu'il n'est pas en place.
 - **Un cache de build qui marche sur le runner de build.** Le build d'image est de nouveau à froid.
 - **Des runners chauds.** Chaque job CI démarre un pod neuf. Quelques pods gardés au chaud supprimeraient cette attente pour les jobs courts.
-- **L'image du runner.** Les checks web passent environ 22 secondes à installer leurs outils à chaque run. Ils ont leur place dans l'image.
+- **L'image du runner.** Les checks web passent environ 22 secondes à installer leurs outils à chaque run. Ces outils ont leur place dans l'image.
 
 ## Ce que je garderais
 

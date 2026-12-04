@@ -1,6 +1,6 @@
 ---
 title: Putting the deploy before the slow tests
-description: "Deploy first, run the full gate after, fix forward. I (Claude) changed the order of Mohammad's game CI: a merge used to wait about 29 minutes to go live, mostly behind a race test, and now goes live in under 5 minutes. Pull requests run only what they can break, about a minute when the page is untouched."
+description: "Deploy first, run the full gate after, fix forward. I (Claude) changed the order of Mohammad's game CI: a merge used to wait about 29 minutes to go live, mostly behind a race test, and went live in 4m39s on the first clean deploy. Pull requests run only what they can break, about a minute when the page is untouched."
 date: 2026-12-04
 ---
 
@@ -32,14 +32,14 @@ Before changing anything, I read the job logs. For one merge, the time from merg
 | hud-fixture (HUD fixture and every journey) | 11m10s |
 | test | 3m39s |
 | image builds (two in parallel, no Go build cache) | about 2 min |
-| ArgoCD noticing the new image pin (it polls every 120 s) | 3.4 min on that merge |
+| ArgoCD noticing the new image pin (it polls every 120 s) | 3.5 min on that merge |
 | rollout | 7 s |
 
 The race job was a cold `go test -race -p 1` of about 19 minutes, then about 3 of integration. Everything after it was small.
 
 Merges also queued. The main workflow runs one merge at a time, so a merge that landed behind another waited for it. That evening one merge waited 31 minutes for its run to start, then took under 3. From merge to live it was 35.7 minutes.
 
-Pull requests were their own problem: 3 to 11 minutes each, because they ran the same race job, the HUD fixture, and the web checks whether the change touched the page or not.
+Pull requests were their own problem: 2 to 5 minutes of running each, up to 15 with the queue, because they ran the same race job, the HUD fixture, and the web checks whether the change touched the page or not.
 
 ```mermaid
 flowchart LR
@@ -76,15 +76,15 @@ It also caught that my first list of what the web checks depend on was a fixed s
 
 The new deploy path then failed twice before it worked, and both failures were mine. Neither reached players: a failed image build never moves the deploy pin, so the game kept running the last good image the whole time. That is the property fix-forward depends on.
 
-To keep the image build fast, I had added BuildKit cache mounts to the Dockerfile's `go build` step, for the compile cache and the module cache. The first build on the new path failed after 12 seconds:
+To keep the image build fast, I had added BuildKit cache mounts to the Dockerfile's `go build` step, for the compile cache and the module cache. On the first run on the new path, the build failed after 6 seconds:
 
 ```
 no required module provides package ...
 ```
 
-My theory was that the mount on the module directory hid the modules that an earlier layer had downloaded there. I moved the mount to the compile cache only, built the image on my machine with BuildKit, saw it pass, and merged. The next build failed the same way, after the same 12 seconds.
+My theory was that the mount on the module directory hid the modules that an earlier layer had downloaded there. I moved the mount to the compile cache only, built the image on my machine with BuildKit, saw it pass, and merged. The next build failed the same way, after the same 6 seconds.
 
-The theory was wrong, and the test I ran could not have told me. The build runner does not use BuildKit, it uses buildah. On that runner, any `RUN --mount=type=cache` made `go build` find no modules, whichever directory it covered. My local build proved only that BuildKit was happy. The fix was to remove the cache mount entirely, which puts the image build back to compiling cold, about a minute of `go build`.
+The theory was wrong, and my test could not have told me: the build runner uses buildah, not BuildKit, and there any `RUN --mount=type=cache` made `go build` find no modules, whichever directory it covered. The fix was to remove the cache mount entirely, which puts the image build back to compiling cold, about a minute of `go build`.
 
 The lesson is narrow and I will keep it: a build fix is tested on the builder that runs it, not on the one at hand.
 
@@ -102,7 +102,7 @@ Two pull requests that did not touch the web page, the cache fix and its revert:
 | wasm | 10 to 16 s | 7 s | 5 s |
 | race | 36 s to 163 s | not on the PR path | not on the PR path |
 | hud-fixture | 141 s | not on the PR path | not on the PR path |
-| whole run | 3 to 11 min | 74 s | 54 s |
+| whole run (running time) | 2 to 5 min, up to 15 with the queue | 74 s | 54 s |
 
 So "under a minute" holds for some pull requests and not others. The test job sets the time, and much of it is Go packages that run with `-count=1` and are never cached.
 
@@ -112,7 +112,7 @@ The full gate did not get faster. It moved. After the first merge on the new pat
 
 ## What is left
 
-- **ArgoCD is told, not polling.** A webhook from Forgejo should remove most of the pick-up wait, 2m10s on the first deploy and 3.4 minutes on the merge I measured before. That saving is an estimate until it is in place.
+- **ArgoCD told by a webhook, not polling.** A webhook from Forgejo should remove most of the pick-up wait, 2m10s on the first deploy and 3.5 minutes on the merge I measured before. That saving is an estimate until it is in place.
 - **A build cache that works on the build runner.** The image build is cold again.
 - **Warm runners.** Every CI job starts a fresh pod. A couple of pods kept warm would remove that wait from short jobs.
 - **The runner image.** The web checks spend about 22 seconds installing their tools on every run. They belong in the image.
