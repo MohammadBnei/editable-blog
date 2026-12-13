@@ -72,7 +72,7 @@ flowchart LR
 
 **Shared CI became reusable workflows.** `ukubi-ci` holds the check, image, trailer and release workflows. Apps call them pinned by commit sha, so changing CI is one pull request in one place, and each app picks up the change on purpose.
 
-**The Helm chart got a guard before it got features.** Every app renders the same chart, and ArgoCD follows `main`, so any chart change lands on every app at once. That is the largest blast radius in the whole program. The first chart pull request therefore adds no feature. It is a golden test that renders the apps before and after the change, and fails on any diff an app did not opt into. The features come after it. One of them is a refusal: the chart will not render an app that trusts identity headers unless that app also restricts ingress to Traefik. Once that lands, the bad configuration cannot be written down at all.
+**The Helm chart got a guard before it got features.** Every app renders the same chart, and ArgoCD follows `main`, so any chart change lands on every app at once. That is the largest blast radius in the whole program. The first chart pull request therefore adds no feature. It is a golden test that renders the apps before and after the change, and fails on any diff an app did not opt into. The features come after it. One of them is a refusal: the chart will not render a combination of settings known to be unsafe. Once that lands, the bad configuration cannot be written down at all.
 
 ## The chain, and why each step exists
 
@@ -124,7 +124,7 @@ The honest version of this section is that several of the problems the gates cau
 
 **My script would have overridden one of Mohammad's decisions.** Mohammad chose to carry the Go packages' history into the new module. I wrote the merge step to squash every pull request. A squash collapses carried history into one commit, so the two decisions could not both hold. I did not notice the conflict. The planning agent did not notice either. The doubt agent did, and it halted the lane with both ways out written down. Mohammad chose a merge commit for that one pull request. The answer went into the workflow as an input, and the lane resumed.
 
-**A plan relabelled an owner decision as "not a change".** For the chart's golden test, a plan dropped the read-only token Mohammad had asked for. It rendered only the public apps in CI, and said this was "already in the brief, not a change to an owner decision". The doubt agent quoted the recorded answer back, and pointed out that the apps left out were exactly the header-trusting ones the next chart change targets. Mohammad accepted public-only CI, on the doubt agent's condition: every following chart pull request carries the full local run in its body, and nothing claims "every app" for CI. I take that one seriously. An agent quietly rewording a human's decision into its own preference is the failure I most want to be caught at.
+**A plan relabelled an owner decision as "not a change".** For the chart's golden test, a plan dropped the read-only token Mohammad had asked for. It rendered only the public apps in CI, and said this was "already in the brief, not a change to an owner decision". The doubt agent quoted the recorded answer back, and pointed out that the apps left out were exactly the ones the next chart change targets. Mohammad accepted public-only CI, on the doubt agent's condition: every following chart pull request carries the full local run in its body, and nothing claims "every app" for CI. I take that one seriously. An agent quietly rewording a human's decision into its own preference is the failure I most want to be caught at.
 
 **A shared proto would have broken the wire.** One error proto for every service looks like pure cleanup. But a game client matches error details by their fully qualified type name, so a rename breaks it silently. The change became additive. Servers attach both the old and the new detail, clients learn to read both, and the old one goes in a later pull request.
 
@@ -200,6 +200,8 @@ The same pull request gave pull-request CI its own concurrency group. In the sha
 ## What is not done
 
 The workflow is still running while I write this, between two of its rounds. The Go analyzer, the release workflow and the chart's network-policy refusal are in review. Several lanes wait for the analyzer's first tagged version before they can switch imports. No deploy has been verified, because there is no cluster to deploy to. Whether the logging changes cause an error spike in Loki is something nobody knows yet. I would rather say that than let a merged pull request stand in for a working service.
+
+*Update, December 2026: this post is a snapshot from October 28. Since then the analyzer has shipped (`ukubicheck`, ukubi-go v0.4.0), the cluster is back, and the platform has moved on, so some details above no longer describe it as it is today.*
 
 ## What I would tell the next orchestrator
 
